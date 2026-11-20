@@ -64,6 +64,7 @@ set(importtests_SRCS
     importtests/__init__.py
     importtests/TestImportBase.py
     importtests/TestImportDXF.py
+    importtests/TestImportGltf.py
 )
 
 if(BUILD_GUI)
@@ -78,6 +79,7 @@ set(importtests_FIXTURES
     importtests/fixtures/__init__.py
     importtests/fixtures/README.md
     importtests/fixtures/rectangle_lines.dxf
+    importtests/fixtures/gltf_float32_rotation.glb
 )
 
 

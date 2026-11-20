@@ -32,6 +32,7 @@
 #include <TDF_TagSource.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_Location.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFDoc_VisMaterial.hxx>
 #include <XCAFDoc_VisMaterialTool.hxx>
@@ -43,6 +44,37 @@
 #include <Mod/Part/App/Tools.h>
 
 using namespace Import;
+
+namespace
+{
+// The glTF node transformation matrix is stored with single-precision (float32)
+// values. When OCCT promotes that matrix to a double-precision gp_Trsf, the
+// rotation part is no longer exactly orthonormal, so its ScaleFactor() can be a
+// hair above (or below) 1.0 (e.g. 1.0000000017). OCCT's TopoDS_Shape::Move()
+// rejects any location whose scale factor differs from 1.0 by more than
+// TopLoc_Location::ScalePrec() (1e-14), which makes glTF import fail with
+// "Moving with scaling transformation is forbidden".
+//
+// A genuine scale (e.g. the 1000x mm/meters unit conversion) is far larger than
+// this float32 rounding noise, so it is safe to snap a near-unit scale factor to
+// exactly 1.0 while preserving the rotation and translation.
+TopLoc_Location snapScaleToUnity(const TopLoc_Location& loc)
+{
+    if (loc.IsIdentity()) {
+        return loc;
+    }
+
+    gp_Trsf trsf = loc.Transformation();
+    const double scale = trsf.ScaleFactor();
+    if (std::abs(std::abs(scale) - 1.0) > 1e-6) {
+        // A real, non-unit scale should not be silently dropped.
+        return loc;
+    }
+
+    trsf.SetScaleFactor(1.0);
+    return TopLoc_Location(trsf);
+}
+}  // namespace
 
 // NOLINTNEXTLINE
 ReaderGltf::ReaderGltf(const Base::FileInfo& file)
@@ -78,6 +110,16 @@ void ReaderGltf::processDocument(Handle(TDocStd_Document) hDoc)
     for (Standard_Integer i = 1; i <= shapeLabels.Length(); i++) {
         auto topLevelshape = shapeLabels.Value(i);
         TopoDS_Shape shape = aShapeTool->GetShape(topLevelshape);
+
+        // Snap a near-unit scale factor (float32 rotation rounding noise) back to
+        // exactly 1.0 so the location does not trip TopoDS_Shape::Move() later in
+        // the import code. See snapScaleToUnity().
+        Handle(XCAFDoc_Location) hLoc;
+        if (topLevelshape.FindAttribute(XCAFDoc_Location::GetID(), hLoc)) {
+            hLoc->Set(snapScaleToUnity(hLoc->Get()));
+        }
+        shape.Location(snapScaleToUnity(shape.Location()));
+
         if (!shape.IsNull()) {
             TDF_LabelSequence subShapeLabels;
             if (XCAFDoc_ShapeTool::GetSubShapes(topLevelshape, subShapeLabels)) {
