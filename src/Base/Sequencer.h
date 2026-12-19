@@ -25,7 +25,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <FCGlobal.h>
 
 namespace Base
@@ -150,6 +154,25 @@ public:
      */
     bool wasCanceled() const;
 
+    /**
+     * Records progress and a caption from any thread without taking
+     * SequencerP::mutex.
+     *
+     * The worker-side progress callback cannot be allowed to acquire the sequencer
+     * mutex: the thread that started the operation may hold it while it waits for
+     * exactly those workers. Workers therefore only record the latest values; the
+     * owning thread applies them later.
+     */
+    void publishProgress(const char* text, std::size_t progress);
+
+    /**
+     * Applies values published by workers, then \a fallback, to the sequencer.
+     *
+     * Must only be called by the owning thread. Takes SequencerP::mutex and pushes
+     * the latest published caption/progress (if any) to setText()/setProgress().
+     */
+    void applyPublishedProgress(std::size_t fallback);
+
     /// Check if the  operation is aborted by user
     virtual void checkAbort()
     {}
@@ -251,9 +274,29 @@ protected:
     // NOLINTEND
 
 private:
-    bool _bLocked {false};     /**< Lock/unlock sequencer. */
-    bool _bCanceled {false};   /**< Is set to true if the last pending operation was canceled */
+    bool _bLocked {false}; /**< Lock/unlock sequencer. */
+    /** Is set to true if the last pending operation was canceled.
+     *
+     * Atomic and read without SequencerP::mutex on purpose: wasCanceled() is called
+     * from OCCT worker threads through Part::ProgressIndicator::UserBreak(), and the
+     * GUI thread can hold that mutex across a parallel boolean build. Locking there
+     * deadlocks the worker against OSD_ThreadPool::Launcher::wait().
+     */
+    std::atomic<bool> _bCanceled {false};
     int _nLastPercentage {-1}; /**< Progress in percent. */
+
+    /** Progress published from worker threads, consumed by the owning thread.
+     *
+     * Message_ProgressIndicator::Show() runs on OCCT workers, which must not touch
+     * SequencerP::mutex (see _bCanceled). Workers only publish here; the owning
+     * thread pushes the values to the sequencer later.
+     */
+    std::atomic<std::size_t> _pendingProgress {0};
+    std::atomic<bool> _hasPendingProgress {false};
+    /** Latest caption published from a worker, applied by the owning thread. */
+    std::mutex _pendingTextMutex;
+    std::string _pendingText;
+    std::atomic<bool> _hasPendingText {false};
 };
 
 /** This special sequencer might be useful if you want to suppress any indication
@@ -380,6 +423,8 @@ public:
     void setText(const char* pszTxt);
     bool next(bool canAbort = false);
     void setProgress(size_t);
+    /** Reports progress from any thread without taking SequencerP::mutex. */
+    void setProgressThreadSafe(size_t);
     bool wasCanceled() const;
     void stop();
 
@@ -387,6 +432,10 @@ public:
     SequencerLauncher(SequencerLauncher&&) = delete;
     void operator=(const SequencerLauncher&) = delete;
     void operator=(SequencerLauncher&&) = delete;
+
+private:
+    /** Thread that started the operation; the only one allowed to touch the UI. */
+    const std::thread::id _ownerThread;
 };
 
 /** Access to the only SequencerBase instance */

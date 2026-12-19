@@ -25,6 +25,8 @@
 #include <mutex>
 #include <vector>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cstdio>
 
 #include "Sequencer.h"
@@ -94,7 +96,7 @@ bool SequencerBase::start(const char* pszStr, size_t steps)
 
     this->nTotalSteps = steps;
     this->nProgress = 0;
-    this->_bCanceled = false;
+    this->_bCanceled.store(false, std::memory_order_relaxed);
 
     setText(pszStr);
 
@@ -182,18 +184,21 @@ bool SequencerBase::isRunning() const
 
 bool SequencerBase::wasCanceled() const
 {
-    std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
-    return this->_bCanceled;
+    // Read-only query of a flag that only the owning UI thread writes. Deliberately
+    // lock-free: callers such as Part::ProgressIndicator::UserBreak() run on OCCT
+    // worker threads while the GUI thread may already hold SequencerP::mutex, and
+    // taking it here would deadlock against OSD_ThreadPool::Launcher::wait().
+    return this->_bCanceled.load(std::memory_order_relaxed);
 }
 
 void SequencerBase::tryToCancel()
 {
-    this->_bCanceled = true;
+    this->_bCanceled.store(true, std::memory_order_relaxed);
 }
 
 void SequencerBase::rejectCancel()
 {
-    this->_bCanceled = false;
+    this->_bCanceled.store(false, std::memory_order_relaxed);
 }
 
 int SequencerBase::progressInPercent() const
@@ -203,7 +208,46 @@ int SequencerBase::progressInPercent() const
 
 void SequencerBase::resetData()
 {
-    this->_bCanceled = false;
+    this->_bCanceled.store(false, std::memory_order_relaxed);
+    this->_hasPendingProgress.store(false, std::memory_order_relaxed);
+}
+
+void SequencerBase::publishProgress(const char* text, std::size_t progress)
+{
+    // Called from worker threads: record only, never take SequencerP::mutex.
+    this->_pendingProgress.store(progress, std::memory_order_relaxed);
+    this->_hasPendingProgress.store(true, std::memory_order_release);
+
+    // The caption is behind a small mutex of its own: it is never the sequencer
+    // mutex, so a worker cannot block on the lock the waiting owner holds.
+    if (text) {
+        std::lock_guard<std::mutex> textLock(this->_pendingTextMutex);
+        this->_pendingText = text;
+        this->_hasPendingText.store(true, std::memory_order_release);
+    }
+}
+
+void SequencerBase::applyPublishedProgress(std::size_t fallback)
+{
+    std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
+
+    if (this->_hasPendingText.load(std::memory_order_acquire)) {
+        std::string text;
+        {
+            std::lock_guard<std::mutex> textLock(this->_pendingTextMutex);
+            text = this->_pendingText;
+            this->_hasPendingText.store(false, std::memory_order_release);
+        }
+        setText(text.c_str());
+    }
+
+    const std::size_t progress = this->_hasPendingProgress.exchange(
+        false,
+        std::memory_order_acq_rel
+    )
+        ? this->_pendingProgress.load(std::memory_order_relaxed)
+        : fallback;
+    setProgress(progress);
 }
 
 void SequencerBase::setText(const char* /*text*/)
@@ -237,6 +281,7 @@ void ConsoleSequencer::resetData()
 // ---------------------------------------------------------
 
 SequencerLauncher::SequencerLauncher(const char* pszStr, size_t steps)
+    : _ownerThread(std::this_thread::get_id())
 {
     std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
     // Have we already an instance of SequencerLauncher created?
@@ -274,6 +319,21 @@ void SequencerLauncher::setProgress(size_t pos)
 {
     std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
     SequencerBase::Instance().setProgress(pos);
+}
+
+void SequencerLauncher::setProgressThreadSafe(size_t pos)
+{
+    // Safe from worker threads: never touches SequencerP::mutex. Only the thread that
+    // started the operation forwards progress to the sequencer; workers just publish,
+    // which is what keeps them from deadlocking against the waiting owner.
+    auto& sequencer = SequencerBase::Instance();
+    if (std::this_thread::get_id() != _ownerThread) {
+        sequencer.publishProgress(nullptr, pos);
+        return;
+    }
+
+    // Owner: drain anything the workers recorded, then apply our own value.
+    sequencer.applyPublishedProgress(pos);
 }
 
 size_t SequencerLauncher::numberOfSteps() const

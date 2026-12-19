@@ -55,13 +55,17 @@ ProgressIndicator::~ProgressIndicator()
 void ProgressIndicator::Show(const Message_ProgressScope& theScope, const Standard_Boolean isForce)
 {
     (void)isForce;
-    const char* name = theScope.Name();
-    progress->setText(name ? name : "Processing...");
     std::size_t current = static_cast<std::size_t>(100. * theScope.Value() / theScope.MaxValue());
-    if (current != currentStep) {
-        currentStep = current;
-        progress->setProgress(currentStep);
+    if (current == currentStep) {
+        return;
     }
+    currentStep = current;
+
+    // Show() is invoked by OCCT worker threads. The launcher would take
+    // SequencerP::mutex, which the thread running Build() may hold while it waits for
+    // these very workers, so report through the thread-safe path: the owning thread
+    // applies the update and workers only record it.
+    progress->setProgressThreadSafe(currentStep);
 }
 
 Standard_Boolean ProgressIndicator::UserBreak()
