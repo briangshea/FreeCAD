@@ -1357,6 +1357,11 @@ std::string Application::getHomePath()
     return Base::FileInfo::pathToString(Application::directories()->getHomePath()) + PATHSEP;
 }
 
+std::string Application::getExecutablePath()
+{
+    return Base::FileInfo::pathToString(ApplicationDirectories::findExecutablePath());
+}
+
 std::string Application::getExecutableName()
 {
     return mConfig["ExeName"];
@@ -2848,6 +2853,19 @@ void Application::initConfig(int argc, char ** argv)
         // init python
         PyImport_AppendInittab ("FreeCAD", init_freecad_module);
         PyImport_AppendInittab ("__FreeCADBase__", init_freecad_base_module);
+
+        // Keep bytecode out of the installation, it breaks the signature of a macOS app bundle
+        const auto pycachePrefix = _appDirs->getUserCachePath() / "pycache";
+#   ifdef FC_OS_WIN32
+        if (!_wgetenv(L"PYTHONPYCACHEPREFIX")) {
+            _wputenv_s(L"PYTHONPYCACHEPREFIX", pycachePrefix.c_str());
+        }
+#   else
+        // An AppImage is mounted at a new path on every start, so its cache would never be reused
+        if (!getenv("APPIMAGE")) {
+            setenv("PYTHONPYCACHEPREFIX", pycachePrefix.c_str(), 0);
+        }
+#   endif
     }
     else {
         // "import FreeCAD" in a normal Python 3.12 interpreter would raise
