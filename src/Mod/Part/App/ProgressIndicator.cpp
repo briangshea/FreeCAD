@@ -24,10 +24,23 @@
 
 #include "PreCompiled.h"
 
+#include <algorithm>
+
 #include "ProgressIndicator.h"
 
 
 using namespace Part;
+
+namespace
+{
+// A shorter operation neither shows progress nor handles input, which keeps the
+// application from repainting in the middle of the many short operations of a
+// recompute. This matches the delay after which the progress bar appears.
+constexpr std::chrono::seconds minimumDuration {2};
+// Input has to be handled also while the position does not change.
+constexpr std::chrono::milliseconds updateInterval {100};
+}  // namespace
+
 /*!
   \code
   #include <XSControl_WorkSession.hxx>
@@ -43,6 +56,7 @@ using namespace Part;
  */
 
 ProgressIndicator::ProgressIndicator()
+    : startTime(std::chrono::steady_clock::now())
 {
     progress = std::make_unique<Base::SequencerLauncher>("Processing...", 100);
 }
@@ -52,17 +66,28 @@ ProgressIndicator::~ProgressIndicator() = default;
 void ProgressIndicator::Show(const Message_ProgressScope& theScope, const Standard_Boolean isForce)
 {
     (void)isForce;
-    std::size_t current = static_cast<std::size_t>(100. * theScope.Value() / theScope.MaxValue());
-    if (current == currentStep) {
+    // Sub-scope progress comes from GetPosition(); theScope.Value()/MaxValue() describe
+    // only the part being advanced and say nothing about how far the whole operation got.
+    (void)theScope;
+
+    // Checked before the position is recorded, so the first update after the
+    // delay is forwarded even if the position has not changed in the meantime.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - startTime < minimumDuration) {
         return;
     }
-    currentStep = current;
+    const auto current = static_cast<std::size_t>(100.0 * std::clamp(GetPosition(), 0.0, 1.0));
+    if (current != currentStep || now - lastUpdate >= updateInterval) {
+        currentStep = current;
+        lastUpdate = now;
 
-    // Show() is invoked by OCCT worker threads. The launcher would take
-    // SequencerP::mutex, which the thread running Build() may hold while it waits for
-    // these very workers, so report through the thread-safe path: the owning thread
-    // applies the update and workers only record it.
-    progress->setProgressThreadSafe(currentStep);
+        // Show() is invoked by OCCT worker threads. Both setProgress() and setText() take
+        // SequencerP::mutex, which the thread running Build() may hold while it waits for
+        // these very workers, so report only through the thread-safe path: the owning
+        // thread applies the update and workers merely record it. The scope caption is
+        // therefore not pushed from here.
+        progress->setProgressThreadSafe(currentStep);
+    }
 }
 
 Standard_Boolean ProgressIndicator::UserBreak()
