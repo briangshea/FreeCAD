@@ -327,7 +327,15 @@ void AssemblyLink::updateParentJoints()
 
 void AssemblyLink::updateContents()
 {
-    synchronizeComponents();
+    // While the link is being deleted its components are deliberately removed. Normally
+    // synchronizeComponents() would recreate them from the linked assembly, which keeps
+    // Group non-empty, and GroupExtension::removeObjectsFromDocument() loops until the
+    // group is empty -- so the delete would never terminate.
+    //
+    // Only skip the re-add; existing children are still matched and pruned. A vetoed
+    // delete leaves the link alive, and it must not also leave the link unable to
+    // synchronise components it does not have yet.
+    synchronizeComponents(m_deleting);
 
     if (isRigid()) {
         ensureNoJointGroup();
@@ -338,7 +346,17 @@ void AssemblyLink::updateContents()
     purgeTouched();
 }
 
-void AssemblyLink::synchronizeComponents()
+void AssemblyLink::setDeleting(bool deleting)
+{
+    m_deleting = deleting;
+}
+
+bool AssemblyLink::isDeleting() const
+{
+    return m_deleting;
+}
+
+void AssemblyLink::synchronizeComponents(bool skipAdd)
 {
     App::Document* doc = getDocument();
 
@@ -457,6 +475,13 @@ void AssemblyLink::synchronizeComponents()
             }
         }
         if (!found) {
+            // A component that the assembly has but this link does not. While the link is
+            // being deleted this is exactly the child that was just removed, re-added --
+            // which is what makes removeObjectsFromDocument() loop forever. Leave it out.
+            if (skipAdd) {
+                continue;
+            }
+
             // Add a link or a AssemblyLink to it in the AssemblyLink.
             if (obj->isDerivedFrom<AssemblyLink>()) {
                 auto* asmLink = static_cast<AssemblyLink*>(obj);

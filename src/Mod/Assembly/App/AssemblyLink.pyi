@@ -21,3 +21,14 @@ class AssemblyLink(Part):
 
     Joints: Final[list]
     """A list of all joints this assembly link has."""
+
+    def setDeleting(self, deleting: bool, /) -> None:
+        """Mark this link as being deleted.
+
+        While set, updateContents() does nothing, so the link cannot recreate the
+        children a delete is removing. This is what keeps
+        GroupExtension::removeObjectsFromDocument() terminating.
+        """
+
+    def isDeleting(self) -> bool:
+        """Return whether this link is currently being deleted."""

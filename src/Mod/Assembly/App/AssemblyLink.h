@@ -71,7 +71,15 @@ public:
     void updateContents();
     void updateParentJoints();
 
-    void synchronizeComponents();
+    /**
+     * Match this link's children to the linked assembly's components.
+     *
+     * @param skipAdd when true, components found in the linked assembly but missing from
+     *                this link are not created. Used while the link is being deleted,
+     *                where re-adding a just-removed child would prevent
+     *                GroupExtension::removeObjectsFromDocument() from terminating.
+     */
+    void synchronizeComponents(bool skipAdd = false);
     void synchronizeJoints();
     void handleJointReference(
         App::DocumentObject* joint,
@@ -81,6 +89,17 @@ public:
     void ensureNoJointGroup();
     JointGroup* ensureJointGroup();
     std::vector<App::DocumentObject*> getJoints();
+
+    /** Mark this link as being deleted.
+     *
+     * While the flag is set, updateContents() does nothing, so
+     * synchronizeComponents() cannot recreate the children that the delete is
+     * removing. Without this, GroupExtension::removeObjectsFromDocument() -- which
+     * loops until the group is empty -- never terminates, because every removed child
+     * is regenerated from the linked assembly.
+     */
+    void setDeleting(bool deleting);
+    bool isDeleting() const;
 
     bool allowDuplicateLabel() const override;
 
@@ -99,6 +118,8 @@ protected:
 
 private:
     std::unordered_map<App::DocumentObject*, std::string> objSubPrefixMap;
+    /// Set while this link is being deleted; see setDeleting().
+    bool m_deleting = false;
 };
 
 
