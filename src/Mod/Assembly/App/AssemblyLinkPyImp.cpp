@@ -53,3 +53,21 @@ Py::List AssemblyLinkPy::getJoints() const
 
     return ret;
 }
+
+PyObject* AssemblyLinkPy::setDeleting(PyObject* args)
+{
+    PyObject* deleting = Py_False;
+    if (!PyArg_ParseTuple(args, "O!", &PyBool_Type, &deleting)) {
+        return nullptr;
+    }
+    getAssemblyLinkPtr()->setDeleting(PyObject_IsTrue(deleting) != 0);
+    Py_Return;
+}
+
+PyObject* AssemblyLinkPy::isDeleting(PyObject* args)
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+    return PyBool_FromLong(getAssemblyLinkPtr()->isDeleting() ? 1 : 0);
+}

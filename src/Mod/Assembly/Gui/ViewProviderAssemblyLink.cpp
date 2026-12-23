@@ -131,6 +131,14 @@ bool ViewProviderAssemblyLink::onDelete(const std::vector<std::string>& subNames
 {
     Q_UNUSED(subNames)
 
+    // Stop the link from regenerating the children that are about to be removed. The
+    // children are derived from the linked assembly, so without this
+    // removeObjectsFromDocument() -- which loops until the group is empty -- never ends.
+    // The flag is not cleared because the link itself is deleted by the call below.
+    if (auto* link = freecad_cast<Assembly::AssemblyLink*>(getObject())) {
+        link->setDeleting(true);
+    }
+
     Gui::Command::doCommand(
         Gui::Command::Doc,
         "App.getDocument(\"%s\").getObject(\"%s\").removeObjectsFromDocument()",
