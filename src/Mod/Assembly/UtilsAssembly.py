@@ -20,6 +20,7 @@
 ################################################################################
 
 import math
+import re
 
 import FreeCAD as App
 import Part
@@ -298,7 +299,7 @@ def addTipNameToSub(ref):
     if not isRefValid(ref, 1):
         return ""
 
-    sub = ref[1][0]
+    sub = stripMissingMarkers(ref[1][0])
 
     # Resolve the actual object being pointed to
     obj = getObject(ref)
@@ -423,7 +424,8 @@ def getElementName(full_name):
     if parts[-1] in {"X", "Y", "Z", "Point", "Line", "Plane"}:
         return ""
 
-    return parts[-1]
+    # Callers look the element up directly, so a stale '?' marker would reach them verbatim.
+    return stripMissingMarkers(parts[-1])
 
 
 def getObjsNamesAndElement(obj_name, sub_name):
@@ -1220,14 +1222,122 @@ def get_element(shape, name):
     return element
 
 
+# FreeCAD marks a stored element name it could not resolve with a '?' prefix
+# (Data::MISSING_PREFIX, see GeoFeature::_getElementName). The marker records a failed lookup
+# at some point in the past; it does not say whether the element exists now. Nothing in the
+# core element-name mapper clears it once the element resolves again, so a marker that is left
+# behind stays in the document for good.
+MISSING_ELEMENT_MARKER = "?"
+
+# Element names that ComplexGeoData::getElement() understands.
+ELEMENT_NAME_PATTERN = re.compile(r"^(?:Face|Edge|Vertex)\d+$")
+
+
+def stripMissingMarkers(sub_name):
+    """Remove missing-element markers from a sub-name.
+
+    A sub-name may carry the marker on its element, or on an object name further up the
+    path, so every occurrence is removed. The result is a name that can be resolved without
+    the marker short-circuiting the lookup.
+    """
+    if not sub_name:
+        return sub_name
+    return sub_name.replace(MISSING_ELEMENT_MARKER, "")
+
+
+def _splitElementName(sub_name):
+    """Split a sub-name into (container path, element name). Either part may be empty."""
+    if not sub_name:
+        return "", ""
+    if "." in sub_name:
+        container, element = sub_name.rsplit(".", 1)
+        return container, element
+    return "", sub_name
+
+
+def _isSubNameResolvable(obj, sub_name):
+    """True if *sub_name*, markers removed, names something that exists on *obj* now.
+
+    resolveSubElement() on its own is not enough: it validates the object path and happily
+    returns a name for an element that does not exist ('Face99' on a six-face box). So the
+    path is checked first, then the element is looked up in the resolved shape.
+    """
+    stripped = stripMissingMarkers(sub_name)
+    if not stripped:
+        # A reference to the whole object.
+        return True
+
+    try:
+        owner, _mid_name, resolved_name = obj.resolveSubElement(stripped, True)
+    except Exception:
+        return False
+    # A truncated or empty result means part of the path did not resolve. resolveSubElement
+    # returns the owning object the path resolved down to, so it doubles as the container
+    # the element has to be looked up in -- which also covers link-array paths such as
+    # 'Array_i1.Sub.InnerBox.Vertex1', where the caller's object is not the container.
+    if not owner or resolved_name != stripped:
+        return False
+
+    _container, element = _splitElementName(stripped)
+    if not element or not ELEMENT_NAME_PATTERN.match(element):
+        # Not an element reference (e.g. a whole Body), the path check is all there is.
+        return True
+
+    try:
+        shape = Part.getShape(owner, noElementMap=True)
+    except Exception:
+        return False
+    if shape is None or not hasattr(shape, "getElement"):
+        return False
+
+    try:
+        return shape.getElement(element) is not None
+    except Exception:
+        return False
+
+
+def isRefResolvable(ref, number_sub=None):
+    """True if every sub-name of *ref* names geometry that exists right now.
+
+    This does real resolution work, so it is only for callers that need a semantic answer --
+    notably JointObject.execute(), which has to decide whether a reference is genuinely
+    broken. Missing-element markers are ignored: each name is stripped before it is resolved,
+    which is what allows a stale marker to be recognised as stale and cleared.
+
+    isRefValid() is the cheap structural counterpart; use that in code that runs per solve.
+    """
+    if ref is None or len(ref) != 2:
+        return False
+    obj, subs = ref
+    if obj is None or subs is None:
+        return False
+    if number_sub is None:
+        number_sub = len(subs)
+    if len(subs) < number_sub:
+        return False
+    return all(_isSubNameResolvable(obj, sub) for sub in subs[:number_sub])
+
+
 def isRefValid(ref, number_sub):
+    """True if *ref* is shaped like a usable (object, [sub-names]) reference.
+
+    Deliberately structural only. getGlobalPlacement() and findPlacement() call this for every
+    joint on every solve, so it must not do geometry work; see isRefResolvable() for the
+    semantic check.
+
+    Missing-element markers are not rejected here. They used to be, which made an otherwise
+    healthy reference look broken forever once a marker had been written -- the defect this
+    guard used to cause. Markers are stripped where the names are consumed instead.
+    """
     if ref is None:
         return False
     if len(ref) != 2:
         return False
-    if len(ref[1]) < number_sub:
+    if ref[0] is None:
         return False
-    if ref[1][0].find("?") != -1:
+    if ref[1] is None:
+        return False
+    if len(ref[1]) < number_sub:
         return False
 
     return True

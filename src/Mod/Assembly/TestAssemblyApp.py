@@ -22,6 +22,20 @@
 import TestApp
 
 from AssemblyTests.TestCore import TestCore
+from AssemblyTests.TestJointStaleMarker import (
+    TestStaleMarkerRecovery,
+    TestRestoredProxy,
+    TestGenuineBreakageStillReported,
+    TestIsRefValid,
+    TestIsRefResolvable,
+    TestStripMissingMarkers,
+)
 
 # Use the modules so that code checkers don't complain (flake8)
 True if TestCore else False
+True if TestStaleMarkerRecovery else False
+True if TestRestoredProxy else False
+True if TestGenuineBreakageStillReported else False
+True if TestIsRefValid else False
+True if TestIsRefResolvable else False
+True if TestStripMissingMarkers else False

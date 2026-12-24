@@ -173,6 +173,10 @@ class Joint:
     def __init__(self, joint, type_index):
         joint.Proxy = self
 
+        # Guards the write-back of repaired reference sub-names in execute(), so a reference
+        # can never be rewritten twice within one recompute chain.
+        self._repairing_reference = False
+
         joint.addExtension("App::SuppressibleExtensionPython")
 
         joint.addProperty(
@@ -818,25 +822,58 @@ class Joint:
                 self.preventParallel(joint)
             solveIfAllowed(self.getAssembly(joint))
 
+    def repairReference(self, joint, reference_attr):
+        """Clear stale missing-element markers from *reference_attr*.
+
+        A '?' prefix only records that a lookup once failed. If the element resolves now, the
+        marker is stale and the cleaned name is written back so it stops re-triggering. If the
+        element still cannot be found the reference really is broken and the caller raises.
+
+        Returns False only when the reference names geometry that does not exist.
+        """
+        ref = getattr(joint, reference_attr, None)
+        if ref is None or len(ref) != 2:
+            return True
+
+        subs = list(ref[1])
+        cleaned = [UtilsAssembly.stripMissingMarkers(sub) for sub in subs]
+        if cleaned == subs:
+            # No marker: nothing about this reference is our business. Judging it would turn
+            # every transiently unresolvable link (a component still Touched, a partially
+            # loaded document) into a hard Invalid, which is not what this repairs.
+            return True
+
+        if not UtilsAssembly.isRefResolvable(ref):
+            # The marker is genuine: the element really is gone.
+            return False
+
+        # A proxy restored from a document is unpickled without running __init__, so the flag
+        # is absent on joints that were loaded rather than created in this session.
+        if getattr(self, "_repairing_reference", False):
+            # A write-back is already in flight; do not touch the property again.
+            return True
+
+        self._repairing_reference = True
+        try:
+            setattr(joint, reference_attr, (ref[0], cleaned))
+        except Exception as exc:
+            App.Console.PrintWarning(
+                f"{getContext(joint)}: {translate('Assembly', 'Could not repair')} "
+                f"'{reference_attr}'. {exc}\n"
+            )
+        finally:
+            self._repairing_reference = False
+
+        return True
+
     def execute(self, joint):
         errStr = joint.Label + ": " + QT_TRANSLATE_NOOP("Assembly", "Broken link in: ")
-        if (
-            hasattr(joint, "Reference1")
-            and joint.Reference1 is not None
-            and len(joint.Reference1) == 2
-            and len(joint.Reference1[1]) != 0
-            and (joint.Reference1[1][0].find("?") != -1)
-        ):
-            raise Exception(errStr + "Reference1")
 
-        if (
-            hasattr(joint, "Reference2")
-            and joint.Reference2 is not None
-            and len(joint.Reference2) == 2
-            and len(joint.Reference2[1]) != 0
-            and (joint.Reference2[1][0].find("?") != -1)
-        ):
-            raise Exception(errStr + "Reference2")
+        # Every entry of every sub-name list is checked: the element name and the vertex name
+        # are both references, and the second one used to be ignored entirely.
+        for reference_attr in ("Reference1", "Reference2"):
+            if not self.repairReference(joint, reference_attr):
+                raise Exception(errStr + reference_attr)
 
         self.updateJCSPlacements(joint)
 

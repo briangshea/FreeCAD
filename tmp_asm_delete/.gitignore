@@ -1,0 +1,8 @@
+# Scratch workspace for investigating the nested sub-assembly delete hang.
+#
+# Everything in this directory is throw-away: reproduction probes, gdb captures,
+# and the FreeCAD documents those probes generate. None of it is part of the
+# fix, so ignore the whole folder but keep this file so the rule travels with
+# the checkout.
+*
+!.gitignore

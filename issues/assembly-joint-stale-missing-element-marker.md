@@ -173,6 +173,68 @@ Ordered by risk; each item is independently reviewable.
    the document settles (no objects left `Touched`). The test must fail against current
    code.
 
+## Related but distinct symptom: `ShuttleBody: Link broken!`
+
+The same session also printed, with no Python traceback:
+
+```
+ShuttleBody: Link broken!
+Object: Body
+File: Shuttle_v2.FCStd
+```
+
+That text comes from `LinkBaseExtension::extensionExecute()`
+(`src/App/Link.cpp:332-355`), which returns the error when
+`getTrueLinkedObject(true)` yields `nullptr`. `getTrueLinkedObject()` returns null when
+the link target cannot be obtained, when the stored sub-name does not resolve, or when the
+result is not attached (`src/App/Link.cpp:1694-1723`).
+
+So this is a **genuine unresolved link**, not a stale marker:
+
+| Symptom | Code path | Meaning |
+| --- | --- | --- |
+| `...: Link broken!` | `Link.cpp` `extensionExecute()` | `getTrueLinkedObject()` returned null: target or sub-name did not resolve |
+| `...: Broken link in: Reference2` | `JointObject.py:833` | sub-name contains `?`, decided by a string test with no resolution attempt |
+
+### What the failing chain looks like
+
+`ShuttleBody` in `_0_TopAssembly` is an `App::Link` whose `LinkedObject` resolves to
+`ShuttleAssembly#ShuttleBody`, and that intermediate is itself
+**`State = ['Touched', 'Invalid', 'Expanded']`**. The error names `Body` in
+`Shuttle_v2.FCStd`, and **that document was not loaded** in the session (45 documents
+loaded, `Shuttle_v2` not among them).
+
+The file on disk is intact: `Shuttle_v2.FCStd` contains an object named `Body`
+(`PartDesign::Body`) among 120 objects. So this is a *partially loaded document* problem:
+a link layer is `Invalid`, and the outer link cannot obtain a target it needs.
+
+### Is this part of the joint issue?
+
+**Partly, and only indirectly.**
+
+- A link that cannot resolve is a plausible **source** of `?` markers: a joint referencing
+  `ShuttleBody.<face>` records a missing element while `ShuttleBody` is broken, and that
+  marker is then *correct*, not stale.
+- It does **not** explain the case verified above. For `Joint091` the referenced object
+  `GT2_6_X` resolved and `getSubObject('Face5')` returned a face, yet the sub-name still
+  carried `?Face5`. That marker is unequivocally stale.
+
+So there are **two related but distinct defects**:
+
+1. `?` markers are never cleared once the element resolves, and `JointObject.execute()`
+   raises on the marker without attempting resolution. This is the defect described above,
+   and it is the one that keeps the document permanently `Touched`.
+2. Links such as `ShuttleBody` fail to resolve because an intermediate link layer is
+   `Invalid` while its document is only partially loaded. This can *produce* correct
+   markers and is itself a defect (it correlates with the repeated
+   `Reload partial document` / `Changes to partial loaded document will not be saved`
+   lines, and with recompute times varying between runs on the same file: 425 s, 351.7 s,
+   85.8 s).
+
+Whether (2) is the original trigger that produced the markers, or whether the two are
+independent, has not been established. A reproduction should establish the ordering.
+Item (2) deserves its own issue.
+
 ## Relationship to the sub-assembly delete hang
 
 This is a **separate defect** from "deleting a sub-assembly from a parent assembly hangs"
